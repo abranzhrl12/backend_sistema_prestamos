@@ -38,7 +38,7 @@ func (r *Repo) GetUser(ctx context.Context, tenantID, id string) (*domain.User, 
 	var u *domain.User
 	err := r.scoped(ctx, tenantID, func(tx pgx.Tx) error {
 		var e error
-		u, e = scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE users.id = $1::uuid AND `+liveUser, id))
+		u, e = scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE users.id = $1::uuid AND users.tenant_id = $2::uuid AND `+liveUser, id, tenantID))
 		return orNotFound(e, domain.ErrUserNotFound)
 	})
 	if err != nil {
@@ -52,7 +52,7 @@ func (r *Repo) FindUserByEmail(ctx context.Context, tenantID, email string) (*do
 	err := r.scoped(ctx, tenantID, func(tx pgx.Tx) error {
 		var e error
 		u, e = scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM users
-			WHERE lower(users.email) = lower($1) AND `+liveUser, email))
+			WHERE lower(users.email) = lower($1) AND users.tenant_id = $2::uuid AND `+liveUser, email, tenantID))
 		return orNotFound(e, domain.ErrUserNotFound)
 	})
 	if err != nil {
@@ -64,7 +64,7 @@ func (r *Repo) FindUserByEmail(ctx context.Context, tenantID, email string) (*do
 func (r *Repo) UpdateUser(ctx context.Context, u *domain.User) error {
 	err := r.scoped(ctx, u.TenantID, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE users SET full_name = $2, roles = $3, active = $4, updated_at = now()
-			WHERE id = $1::uuid AND `+liveUser, u.ID, u.FullName, u.Roles, u.Active)
+			WHERE id = $1::uuid AND tenant_id = $5::uuid AND `+liveUser, u.ID, u.FullName, u.Roles, u.Active, u.TenantID)
 		if err == nil && tag.RowsAffected() == 0 {
 			return domain.ErrUserNotFound
 		}
@@ -76,7 +76,7 @@ func (r *Repo) UpdateUser(ctx context.Context, u *domain.User) error {
 func (r *Repo) SetPasswordHash(ctx context.Context, tenantID, userID, hash string) error {
 	err := r.scoped(ctx, tenantID, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE users SET password_hash = $1, must_change_password = true, session_version = session_version + 1, updated_at = now()
-			WHERE id = $2::uuid AND `+liveUser, hash, userID)
+			WHERE id = $2::uuid AND tenant_id = $3::uuid AND `+liveUser, hash, userID, tenantID)
 		if err == nil && tag.RowsAffected() == 0 {
 			return domain.ErrUserNotFound
 		}
@@ -86,7 +86,7 @@ func (r *Repo) SetPasswordHash(ctx context.Context, tenantID, userID, hash strin
 }
 
 func (r *Repo) ListUsers(ctx context.Context, tenantID string, f domain.UserFilter) (domain.UserPage, error) {
-	where, args := userWhere(f)
+	where, args := userWhere(tenantID, f)
 	var res domain.UserPage
 	err := r.scoped(ctx, tenantID, func(tx pgx.Tx) error {
 		n := len(args)
@@ -121,9 +121,9 @@ func (r *Repo) ListUsers(ctx context.Context, tenantID string, f domain.UserFilt
 }
 
 // userWhere arma los filtros de listado; siempre excluye los usuarios eliminados.
-func userWhere(f domain.UserFilter) (string, []any) {
-	conds := []string{liveUser}
-	var args []any
+func userWhere(tenantID string, f domain.UserFilter) (string, []any) {
+	args := []any{tenantID}
+	conds := []string{"users.tenant_id = $1::uuid", liveUser}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		args = append(args, likeArg(q))
 		conds = append(conds, fmt.Sprintf("(users.email ILIKE $%[1]d OR users.full_name ILIKE $%[1]d)", len(args)))
@@ -139,7 +139,7 @@ func userWhere(f domain.UserFilter) (string, []any) {
 func (r *Repo) SoftDeleteUser(ctx context.Context, tenantID, userID, actorID string) error {
 	err := r.scoped(ctx, tenantID, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE users SET deleted_at = now(), deleted_by = nullif($2, '')::uuid, updated_at = now()
-			WHERE id = $1::uuid AND `+liveUser, userID, actorID)
+			WHERE id = $1::uuid AND tenant_id = $3::uuid AND `+liveUser, userID, actorID, tenantID)
 		if err == nil && tag.RowsAffected() == 0 {
 			return domain.ErrUserNotFound
 		}
@@ -152,7 +152,7 @@ func (r *Repo) SoftDeleteUser(ctx context.Context, tenantID, userID, actorID str
 func (r *Repo) RestoreUser(ctx context.Context, tenantID, userID string) error {
 	err := r.scoped(ctx, tenantID, func(tx pgx.Tx) error {
 		var email string
-		err := tx.QueryRow(ctx, `SELECT email FROM users WHERE id=$1::uuid AND deleted_at IS NOT NULL`, userID).Scan(&email)
+		err := tx.QueryRow(ctx, `SELECT email FROM users WHERE id=$1::uuid AND tenant_id=$2::uuid AND deleted_at IS NOT NULL`, userID, tenantID).Scan(&email)
 		if err != nil {
 			return orNotFound(err, domain.ErrUserNotFound)
 		}
@@ -160,7 +160,7 @@ func (r *Repo) RestoreUser(ctx context.Context, tenantID, userID string) error {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE users SET deleted_at = NULL, deleted_by = NULL, updated_at = now()
-			WHERE id = $1::uuid AND users.deleted_at IS NOT NULL`, userID)
+			WHERE id = $1::uuid AND tenant_id = $2::uuid AND users.deleted_at IS NOT NULL`, userID, tenantID)
 		if err != nil {
 			return uniqueTo(err, domain.ErrEmailTaken)
 		}
@@ -177,7 +177,7 @@ func (r *Repo) LockActiveSuperadmins(ctx context.Context, tenantID string) ([]st
 	var ids []string
 	err := r.scoped(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT users.id::text FROM users
-			WHERE users.roles @> $1::text[] AND users.active AND `+liveUser+` FOR UPDATE`, []string{domain.RoleSuperadmin})
+			WHERE users.roles @> $1::text[] AND users.tenant_id = $2::uuid AND users.active AND `+liveUser+` FOR UPDATE`, []string{domain.RoleSuperadmin}, tenantID)
 		if err != nil {
 			return err
 		}
@@ -197,11 +197,11 @@ func (r *Repo) LockActiveSuperadmins(ctx context.Context, tenantID string) ([]st
 // RevokeSessions borra los refresh tokens del usuario (cierra sus sesiones).
 func (r *Repo) RevokeSessions(ctx context.Context, tenantID, userID string) error {
 	err := r.scoped(ctx, tenantID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE users SET session_version = session_version + 1 WHERE id = $1::uuid`, userID)
+		_, err := tx.Exec(ctx, `UPDATE users SET session_version = session_version + 1 WHERE id = $1::uuid AND tenant_id = $2::uuid`, userID, tenantID)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM refresh_tokens WHERE user_id = $1::uuid`, userID)
+		_, err = tx.Exec(ctx, `DELETE FROM refresh_tokens WHERE user_id = $1::uuid AND tenant_id = $2::uuid`, userID, tenantID)
 		return err
 	})
 	return wrap("RevokeSessions", err)

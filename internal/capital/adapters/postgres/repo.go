@@ -27,7 +27,7 @@ const balanceSQL = `SELECT
 	coalesce(sum(CASE WHEN type = 'disbursement' THEN amount
 	                  WHEN type = 'principal_collection' THEN -amount END), 0)::text,
 	count(*)::int, now()
-	FROM capital_movements`
+	FROM capital_movements WHERE tenant_id=$1::uuid`
 
 const insertSQL = `INSERT INTO capital_movements
 	(id, tenant_id, type, amount, note, reference, loan_id, payment_id, created_by)
@@ -44,7 +44,7 @@ func (r *Repo) Append(ctx context.Context, tenantID string, m *domain.Movement, 
 			return err
 		}
 		if requireFunds {
-			if err := checkFunds(ctx, tx, m.Amount); err != nil {
+			if err := checkFunds(ctx, tx, tenantID, m.Amount); err != nil {
 				return err
 			}
 		}
@@ -54,8 +54,8 @@ func (r *Repo) Append(ctx context.Context, tenantID string, m *domain.Movement, 
 }
 
 // checkFunds corre dentro del bloqueo: el saldo que ve es el ya confirmado por las escrituras previas.
-func checkFunds(ctx context.Context, tx pgx.Tx, amount decimal.Decimal) error {
-	b, err := readBalance(ctx, tx)
+func checkFunds(ctx context.Context, tx pgx.Tx, tenantID string, amount decimal.Decimal) error {
+	b, err := readBalance(ctx, tx, tenantID)
 	if err != nil {
 		return err
 	}
@@ -68,17 +68,17 @@ func checkFunds(ctx context.Context, tx pgx.Tx, amount decimal.Decimal) error {
 func (r *Repo) Balance(ctx context.Context, tenantID string) (b domain.Balance, err error) {
 	err = r.tx.InTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		var e error
-		b, e = readBalance(ctx, tx)
+		b, e = readBalance(ctx, tx, tenantID)
 		return e
 	})
 	return b, opErr("Balance", err)
 }
 
-func readBalance(ctx context.Context, tx pgx.Tx) (domain.Balance, error) {
+func readBalance(ctx context.Context, tx pgx.Tx, tenantID string) (domain.Balance, error) {
 	var capital, profit, lent string
 	var b domain.Balance
 	var asOf time.Time
-	err := tx.QueryRow(ctx, balanceSQL).Scan(&capital, &profit, &lent, &b.MovementsCount, &asOf)
+	err := tx.QueryRow(ctx, balanceSQL, tenantID).Scan(&capital, &profit, &lent, &b.MovementsCount, &asOf)
 	if err != nil {
 		return b, err
 	}

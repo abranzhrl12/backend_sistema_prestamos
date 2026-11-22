@@ -28,16 +28,16 @@ func (r *Repo) Collections(ctx context.Context, tenant string, q CollectionQuery
 		rows, e := tx.Query(ctx, `SELECT s.id::text,l.id::text,c.full_name,s.installment_no,s.due_date::text,
    (s.principal_due-s.principal_paid)::text,(s.interest_due-s.interest_paid)::text,(s.late_fee_accrued-s.late_fee_paid)::text,
    (s.principal_due-s.principal_paid+s.interest_due-s.interest_paid+s.late_fee_accrued-s.late_fee_paid)::text,
-   CASE WHEN s.due_date < (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings),'America/Lima'))::date THEN 'overdue'
-    WHEN s.due_date = (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings),'America/Lima'))::date THEN 'today' ELSE 'upcoming' END
-   FROM loan_schedule s JOIN loans l ON l.id=s.loan_id JOIN customers c ON c.id=l.customer_id
-   WHERE l.status='active' AND c.deleted_at IS NULL
+   CASE WHEN s.due_date < (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings WHERE tenant_id=$5::uuid),'America/Lima'))::date THEN 'overdue'
+    WHEN s.due_date = (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings WHERE tenant_id=$5::uuid),'America/Lima'))::date THEN 'today' ELSE 'upcoming' END
+   FROM loan_schedule s JOIN loans l ON l.id=s.loan_id AND l.tenant_id=$5::uuid JOIN customers c ON c.id=l.customer_id AND c.tenant_id=$5::uuid
+   WHERE s.tenant_id=$5::uuid AND l.status='active' AND c.deleted_at IS NULL
    AND (s.principal_due>s.principal_paid OR s.interest_due>s.interest_paid OR s.late_fee_accrued>s.late_fee_paid)
    AND ($1='' OR c.full_name ILIKE '%'||$1||'%' OR c.document_id ILIKE '%'||$1||'%')
-   AND ($2='all' OR ($2='overdue' AND s.due_date < (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings),'America/Lima'))::date)
-    OR ($2='today' AND s.due_date = (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings),'America/Lima'))::date)
-    OR ($2='upcoming' AND s.due_date > (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings),'America/Lima'))::date))
-   ORDER BY s.due_date,s.id LIMIT $3 OFFSET $4`, q.Search, q.Status, q.Limit+1, q.Offset)
+   AND ($2='all' OR ($2='overdue' AND s.due_date < (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings WHERE tenant_id=$5::uuid),'America/Lima'))::date)
+    OR ($2='today' AND s.due_date = (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings WHERE tenant_id=$5::uuid),'America/Lima'))::date)
+    OR ($2='upcoming' AND s.due_date > (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings WHERE tenant_id=$5::uuid),'America/Lima'))::date))
+   ORDER BY s.due_date,s.id LIMIT $3 OFFSET $4`, q.Search, q.Status, q.Limit+1, q.Offset, tenant)
 		if e != nil {
 			return e
 		}

@@ -8,9 +8,9 @@ import (
 )
 
 // Both callers hold the tenant's capital lock until their transaction ends.
-func requireCapital(ctx context.Context, tx pgx.Tx, principal string) error {
+func requireCapital(ctx context.Context, tx pgx.Tx, tenantID, principal string) error {
 	var funds string
-	err := tx.QueryRow(ctx, `SELECT coalesce(sum(CASE WHEN type IN ('contribution','adjustment_in','principal_collection','interest_collection','late_fee_collection') THEN amount WHEN type IN ('withdrawal','adjustment_out','disbursement','expense') THEN -amount END),0)::text FROM capital_movements`).Scan(&funds)
+	err := tx.QueryRow(ctx, `SELECT coalesce(sum(CASE WHEN type IN ('contribution','adjustment_in','principal_collection','interest_collection','late_fee_collection') THEN amount WHEN type IN ('withdrawal','adjustment_out','disbursement','expense') THEN -amount END),0)::text FROM capital_movements WHERE tenant_id=$1::uuid`, tenantID).Scan(&funds)
 	if err != nil {
 		return err
 	}

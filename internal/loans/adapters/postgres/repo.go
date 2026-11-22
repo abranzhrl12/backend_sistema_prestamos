@@ -26,11 +26,11 @@ func (r *Repo) Create(ctx context.Context, actor app.Actor, loan app.Loan, rows 
 		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text,0))`, actor.TenantID); e != nil {
 			return e
 		}
-		if e := requireCapital(ctx, tx, loan.Principal); e != nil {
+		if e := requireCapital(ctx, tx, actor.TenantID, loan.Principal); e != nil {
 			return e
 		}
 		var status string
-		e := tx.QueryRow(ctx, `SELECT status, full_name FROM customers WHERE id=$1::uuid AND deleted_at IS NULL FOR UPDATE`, loan.CustomerID).Scan(&status, &loan.CustomerName)
+		e := tx.QueryRow(ctx, `SELECT status, full_name FROM customers WHERE id=$1::uuid AND tenant_id=$2::uuid AND deleted_at IS NULL FOR UPDATE`, loan.CustomerID, actor.TenantID).Scan(&status, &loan.CustomerName)
 		if errors.Is(e, pgx.ErrNoRows) || (e == nil && status != "active") {
 			return app.ErrInvalid
 		}

@@ -19,7 +19,7 @@ func (r *Repo) Disburse(ctx context.Context, a app.Actor, id string) (l app.Loan
 			return e
 		}
 		var e error
-		l, e = scan(tx.QueryRow(ctx, `SELECT `+loanCols+` FROM loans WHERE id=$1::uuid FOR UPDATE`, id))
+		l, e = scan(tx.QueryRow(ctx, `SELECT `+loanCols+` FROM loans WHERE id=$1::uuid AND tenant_id=$2::uuid FOR UPDATE`, id, a.TenantID))
 		if errors.Is(e, pgx.ErrNoRows) {
 			return app.ErrNotFound
 		}
@@ -29,10 +29,10 @@ func (r *Repo) Disburse(ctx context.Context, a app.Actor, id string) (l app.Loan
 		if l.Status != "pending" {
 			return app.ErrInvalidStatus
 		}
-		if e := requireCapital(ctx, tx, l.Principal); e != nil {
+		if e := requireCapital(ctx, tx, a.TenantID, l.Principal); e != nil {
 			return e
 		}
-		_, e = tx.Exec(ctx, `UPDATE loans SET status='active',disbursed_at=now(),updated_at=now() WHERE id=$1::uuid`, id)
+		_, e = tx.Exec(ctx, `UPDATE loans SET status='active',disbursed_at=now(),updated_at=now() WHERE id=$1::uuid AND tenant_id=$2::uuid`, id, a.TenantID)
 		if e != nil {
 			return e
 		}
@@ -57,7 +57,7 @@ func (r *Repo) Disburse(ctx context.Context, a app.Actor, id string) (l app.Loan
 func (r *Repo) List(ctx context.Context, tenant string, limit, offset int, includeTotal bool) (out []app.Loan, more bool, total *int, err error) {
 	out = []app.Loan{}
 	err = r.tx.InTenant(ctx, tenant, func(tx pgx.Tx) error {
-		rows, e := tx.Query(ctx, `SELECT `+loanCols+` FROM loans ORDER BY loans.id DESC LIMIT $1 OFFSET $2`, limit+1, offset)
+		rows, e := tx.Query(ctx, `SELECT `+loanCols+` FROM loans WHERE tenant_id=$1::uuid ORDER BY loans.id DESC LIMIT $2 OFFSET $3`, tenant, limit+1, offset)
 		if e != nil {
 			return e
 		}
@@ -79,7 +79,7 @@ func (r *Repo) List(ctx context.Context, tenant string, limit, offset int, inclu
 		rows.Close()
 		if includeTotal {
 			var n int
-			if e = tx.QueryRow(ctx, `SELECT count(*) FROM loans`).Scan(&n); e != nil {
+			if e = tx.QueryRow(ctx, `SELECT count(*) FROM loans WHERE tenant_id=$1::uuid`, tenant).Scan(&n); e != nil {
 				return e
 			}
 			total = &n
@@ -92,13 +92,13 @@ func (r *Repo) Schedule(ctx context.Context, tenant, id string) (out []app.Sched
 	out = []app.ScheduleRow{}
 	err = r.tx.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		var exists bool
-		if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM loans WHERE id=$1::uuid)`, id).Scan(&exists); e != nil {
+		if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM loans WHERE id=$1::uuid AND tenant_id=$2::uuid)`, id, tenant).Scan(&exists); e != nil {
 			return e
 		}
 		if !exists {
 			return app.ErrNotFound
 		}
-		rows, e := tx.Query(ctx, `SELECT id::text,installment_no,due_date::text,principal_due::text,interest_due::text,late_fee_accrued::text,principal_paid::text,interest_paid::text,late_fee_paid::text FROM loan_schedule WHERE loan_id=$1::uuid ORDER BY installment_no`, id)
+		rows, e := tx.Query(ctx, `SELECT id::text,installment_no,due_date::text,principal_due::text,interest_due::text,late_fee_accrued::text,principal_paid::text,interest_paid::text,late_fee_paid::text FROM loan_schedule WHERE loan_id=$1::uuid AND tenant_id=$2::uuid ORDER BY installment_no`, id, tenant)
 		if e != nil {
 			return e
 		}

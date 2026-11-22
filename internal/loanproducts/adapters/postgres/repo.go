@@ -120,7 +120,7 @@ func (r *Repo) Get(ctx context.Context, tenantID, id string) (p *domain.Product,
 	err = r.tx.InTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		var e error
 		p, e = scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM loan_products
-			WHERE loan_products.id=$1::uuid AND deleted_at IS NULL`, id))
+			WHERE loan_products.id=$1::uuid AND tenant_id=$2::uuid AND deleted_at IS NULL`, id, tenantID))
 		return e
 	})
 	if err != nil {
@@ -130,7 +130,7 @@ func (r *Repo) Get(ctx context.Context, tenantID, id string) (p *domain.Product,
 }
 
 func (r *Repo) List(ctx context.Context, tenantID string, f domain.ListFilter) (res domain.ListResult, err error) {
-	where, args := buildWhere(f)
+	where, args := buildWhere(tenantID, f)
 	err = r.tx.InTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		// Pide limit+1 para saber si hay otra página sin contar la tabla.
 		n := len(args)
@@ -175,9 +175,9 @@ func (r *Repo) total(ctx context.Context, tx pgx.Tx, f domain.ListFilter, where 
 }
 
 // buildWhere agrega solo los filtros presentes; siempre excluye las filas eliminadas.
-func buildWhere(f domain.ListFilter) (string, []any) {
-	conds := []string{"deleted_at IS NULL"}
-	var args []any
+func buildWhere(tenantID string, f domain.ListFilter) (string, []any) {
+	args := []any{tenantID}
+	conds := []string{"tenant_id = $1::uuid", "deleted_at IS NULL"}
 	if f.Active != nil {
 		args = append(args, *f.Active)
 		conds = append(conds, fmt.Sprintf("active = $%d", len(args)))

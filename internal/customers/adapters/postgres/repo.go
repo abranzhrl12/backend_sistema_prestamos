@@ -25,7 +25,7 @@ const cols = `id::text, tenant_id::text, full_name, document_id, coalesce(phone,
 	coalesce(address_reference,''), coalesce(notes,''), status, assigned_collector_id::text, created_at, updated_at`
 
 const softDeleteSQL = `UPDATE customers SET deleted_at=now(), deleted_by=nullif($2,'')::uuid, updated_at=now()
-	WHERE id=$1::uuid AND deleted_at IS NULL`
+	WHERE id=$1::uuid AND tenant_id=$3::uuid AND deleted_at IS NULL`
 
 const auditSQL = `INSERT INTO audit_log (id, tenant_id, user_id, action, entity, entity_id, data)
 	VALUES ($1::uuid,$2::uuid,nullif($3,'')::uuid,'customer.delete','customer',$4::uuid,'{"changed":["deleted_at"]}'::jsonb)`
@@ -61,9 +61,9 @@ func (r *Repo) Update(ctx context.Context, c *domain.Customer) error {
 		tag, err := tx.Exec(ctx, `UPDATE customers SET full_name=$2, document_id=$3, phone=nullif($4,''),
 			phone2=nullif($5,''), whatsapp=nullif($6,''), email=nullif($7,''), occupation=nullif($8,''),
 			address=nullif($9,''), address_reference=nullif($10,''), notes=nullif($11,''), status=$12,
-			assigned_collector_id=$13::uuid, updated_at=now() WHERE id=$1::uuid AND `+live,
+			assigned_collector_id=$13::uuid, updated_at=now() WHERE id=$1::uuid AND tenant_id=$14::uuid AND `+live,
 			c.ID, c.FullName, c.DocumentID, c.Phone, c.Phone2, c.WhatsApp, c.Email, c.Occupation,
-			c.Address, c.AddressRef, c.Notes, string(c.Status), c.CollectorID)
+			c.Address, c.AddressRef, c.Notes, string(c.Status), c.CollectorID, c.TenantID)
 		if err == nil && tag.RowsAffected() == 0 {
 			return domain.ErrNotFound
 		}
@@ -74,7 +74,7 @@ func (r *Repo) Update(ctx context.Context, c *domain.Customer) error {
 // SoftDelete marca el cliente como eliminado y escribe su auditoría en la misma transacción.
 func (r *Repo) SoftDelete(ctx context.Context, d domain.Deletion) error {
 	return opErr("SoftDelete", mapErr(r.tx.InTenant(ctx, d.TenantID, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, softDeleteSQL, d.ID, d.ActorID)
+		tag, err := tx.Exec(ctx, softDeleteSQL, d.ID, d.ActorID, d.TenantID)
 		if err != nil {
 			return err
 		}
@@ -89,14 +89,14 @@ func (r *Repo) SoftDelete(ctx context.Context, d domain.Deletion) error {
 func (r *Repo) Get(ctx context.Context, tenantID, id string) (c *domain.Customer, err error) {
 	err = r.tx.InTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		var e error
-		c, e = scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM customers WHERE id=$1::uuid AND `+live, id))
+		c, e = scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM customers WHERE id=$1::uuid AND tenant_id=$2::uuid AND `+live, id, tenantID))
 		return e
 	})
 	return c, opErr("Get", mapErr(err))
 }
 
 func (r *Repo) List(ctx context.Context, tenantID string, f domain.ListFilter) (res domain.ListResult, err error) {
-	where, args := buildWhere(f)
+	where, args := buildWhere(tenantID, f)
 	err = r.tx.InTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		// Pide limit+1 para saber si hay otra página sin contar la tabla.
 		// El orden coincide con el índice (tenant_id, lower(full_name), id): LIMIT corta sin ordenar todo.
@@ -159,9 +159,9 @@ func isDigits(s string) bool {
 }
 
 // buildWhere agrega solo los filtros presentes; siempre excluye los clientes eliminados.
-func buildWhere(f domain.ListFilter) (string, []any) {
-	conds := []string{live}
-	var args []any
+func buildWhere(tenantID string, f domain.ListFilter) (string, []any) {
+	args := []any{tenantID}
+	conds := []string{"tenant_id = $1::uuid", live}
 	if f.Status != "" {
 		args = append(args, string(f.Status))
 		conds = append(conds, fmt.Sprintf("status = $%d", len(args)))

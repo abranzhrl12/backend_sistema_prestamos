@@ -17,7 +17,7 @@ const listCols = `capital_movements.id::text, tenant_id::text, type, amount::tex
 // List pagina por keyset sobre id DESC (UUIDv7: orden temporal). Pide limit+1 filas para has_more,
 // sin COUNT: el libro crece sin límite y OFFSET se degradaría en páginas profundas.
 func (r *Repo) List(ctx context.Context, tenantID string, f domain.ListFilter) (res domain.ListResult, err error) {
-	where, args := buildListWhere(f)
+	where, args := buildListWhere(tenantID, f)
 	query := fmt.Sprintf(`SELECT %s FROM capital_movements%s ORDER BY capital_movements.id DESC LIMIT $%d`,
 		listCols, where, len(args)+1)
 	err = r.tx.InTenant(ctx, tenantID, func(tx pgx.Tx) error {
@@ -42,9 +42,9 @@ func (r *Repo) List(ctx context.Context, tenantID string, f domain.ListFilter) (
 }
 
 // buildListWhere agrega solo los filtros presentes.
-func buildListWhere(f domain.ListFilter) (string, []any) {
-	var conds []string
-	var args []any
+func buildListWhere(tenantID string, f domain.ListFilter) (string, []any) {
+	args := []any{tenantID}
+	conds := []string{"tenant_id = $1::uuid"}
 	add := func(cond string, v any) {
 		args = append(args, v)
 		conds = append(conds, fmt.Sprintf(cond, len(args)))

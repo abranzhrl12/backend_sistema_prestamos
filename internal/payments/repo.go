@@ -98,7 +98,7 @@ func (r *Repo) Record(ctx context.Context, tenant string, in Input) (out Payment
 			return e
 		}
 		var existingID, existingHash string
-		e := tx.QueryRow(ctx, `SELECT id::text, request_hash FROM payments WHERE idempotency_key=$1`, in.IdempotencyKey).Scan(&existingID, &existingHash)
+		e := tx.QueryRow(ctx, `SELECT id::text, request_hash FROM payments WHERE idempotency_key=$1 AND tenant_id=$2::uuid`, in.IdempotencyKey, tenant).Scan(&existingID, &existingHash)
 		if e == nil {
 			if existingHash != hash {
 				return ErrIdempotencyConflict
@@ -110,7 +110,7 @@ func (r *Repo) Record(ctx context.Context, tenant string, in Input) (out Payment
 			return e
 		}
 		var status string
-		e = tx.QueryRow(ctx, `SELECT status FROM loans WHERE id=$1::uuid FOR UPDATE`, in.LoanID).Scan(&status)
+		e = tx.QueryRow(ctx, `SELECT status FROM loans WHERE id=$1::uuid AND tenant_id=$2::uuid FOR UPDATE`, in.LoanID, tenant).Scan(&status)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -121,11 +121,11 @@ func (r *Repo) Record(ctx context.Context, tenant string, in Input) (out Payment
 			return ErrLoanNotActive
 		}
 		var allocationOrder, timezone string
-		e = tx.QueryRow(ctx, `SELECT coalesce((SELECT allocation_order FROM tenant_settings),'late_fee_interest_principal'),coalesce((SELECT timezone FROM tenant_settings),'America/Lima')`).Scan(&allocationOrder, &timezone)
+		e = tx.QueryRow(ctx, `SELECT coalesce((SELECT allocation_order FROM tenant_settings WHERE tenant_id=$1::uuid),'late_fee_interest_principal'),coalesce((SELECT timezone FROM tenant_settings WHERE tenant_id=$1::uuid),'America/Lima')`, tenant).Scan(&allocationOrder, &timezone)
 		if e != nil {
 			return e
 		}
-		rows, e := tx.Query(ctx, `SELECT id::text, (principal_due-principal_paid)::text, (interest_due-interest_paid)::text, (late_fee_accrued-late_fee_paid)::text, due_date < (now() AT TIME ZONE $2)::date FROM loan_schedule WHERE loan_id=$1::uuid ORDER BY due_date, installment_no, id FOR UPDATE`, in.LoanID, timezone)
+		rows, e := tx.Query(ctx, `SELECT id::text, (principal_due-principal_paid)::text, (interest_due-interest_paid)::text, (late_fee_accrued-late_fee_paid)::text, due_date < (now() AT TIME ZONE $2)::date FROM loan_schedule WHERE loan_id=$1::uuid AND tenant_id=$3::uuid ORDER BY due_date, installment_no, id FOR UPDATE`, in.LoanID, timezone, tenant)
 		if e != nil {
 			return e
 		}
@@ -222,7 +222,7 @@ func (r *Repo) Record(ctx context.Context, tenant string, in Input) (out Payment
 			if e != nil {
 				return e
 			}
-			_, e = tx.Exec(ctx, `UPDATE loan_schedule SET principal_paid=principal_paid+$1::numeric,interest_paid=interest_paid+$2::numeric,late_fee_paid=late_fee_paid+$3::numeric WHERE id=$4::uuid`, a.Principal.String(), a.Interest.String(), a.LateFee.String(), scheduleIDs[n])
+			_, e = tx.Exec(ctx, `UPDATE loan_schedule SET principal_paid=principal_paid+$1::numeric,interest_paid=interest_paid+$2::numeric,late_fee_paid=late_fee_paid+$3::numeric WHERE id=$4::uuid AND tenant_id=$5::uuid`, a.Principal.String(), a.Interest.String(), a.LateFee.String(), scheduleIDs[n], tenant)
 			if e != nil {
 				return e
 			}
@@ -244,7 +244,7 @@ func (r *Repo) Record(ctx context.Context, tenant string, in Input) (out Payment
 				return e
 			}
 		}
-		_, e = tx.Exec(ctx, `UPDATE loans SET status='paid',updated_at=now() WHERE id=$1::uuid AND NOT EXISTS (SELECT 1 FROM loan_schedule WHERE loan_id=$1::uuid AND (principal_due>principal_paid OR interest_due>interest_paid OR late_fee_accrued>late_fee_paid))`, in.LoanID)
+		_, e = tx.Exec(ctx, `UPDATE loans SET status='paid',updated_at=now() WHERE id=$1::uuid AND tenant_id=$2::uuid AND NOT EXISTS (SELECT 1 FROM loan_schedule WHERE loan_id=$1::uuid AND tenant_id=$2::uuid AND (principal_due>principal_paid OR interest_due>interest_paid OR late_fee_accrued>late_fee_paid))`, in.LoanID, tenant)
 		if e != nil {
 			return e
 		}
@@ -334,7 +334,7 @@ func (r *Repo) List(ctx context.Context, tenant, loanID string, limit, offset in
 	}
 	err = r.tx.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		var exists bool
-		if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM loans WHERE id=$1::uuid)`, loanID).Scan(&exists); e != nil {
+		if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM loans WHERE id=$1::uuid AND tenant_id=$2::uuid)`, loanID, tenant).Scan(&exists); e != nil {
 			return e
 		}
 		if !exists {
@@ -342,12 +342,12 @@ func (r *Repo) List(ctx context.Context, tenant, loanID string, limit, offset in
 		}
 		if includeTotal {
 			var n int
-			if e := tx.QueryRow(ctx, `SELECT count(*) FROM payments WHERE loan_id=$1::uuid`, loanID).Scan(&n); e != nil {
+			if e := tx.QueryRow(ctx, `SELECT count(*) FROM payments WHERE loan_id=$1::uuid AND tenant_id=$2::uuid`, loanID, tenant).Scan(&n); e != nil {
 				return e
 			}
 			total = &n
 		}
-		rows, e := tx.Query(ctx, `SELECT id::text FROM payments WHERE loan_id=$1::uuid ORDER BY id DESC LIMIT $2 OFFSET $3`, loanID, limit+1, offset)
+		rows, e := tx.Query(ctx, `SELECT id::text FROM payments WHERE loan_id=$1::uuid AND tenant_id=$2::uuid ORDER BY id DESC LIMIT $3 OFFSET $4`, loanID, tenant, limit+1, offset)
 		if e != nil {
 			return e
 		}

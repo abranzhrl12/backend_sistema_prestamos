@@ -34,7 +34,7 @@ func (r *Repo) Extend(ctx context.Context, tenant string, in ExtensionInput) (ou
 			return e
 		}
 		var previousHash string
-		e := tx.QueryRow(ctx, `SELECT id::text,first_payment_date::text,additional_interest::text,note,created_at,request_hash FROM loan_extensions WHERE idempotency_key=$1`, in.Key).Scan(&out.ID, &out.FirstPaymentDate, &out.AdditionalInterest, &out.Note, &out.CreatedAt, &previousHash)
+		e := tx.QueryRow(ctx, `SELECT id::text,first_payment_date::text,additional_interest::text,note,created_at,request_hash FROM loan_extensions WHERE idempotency_key=$1 AND tenant_id=$2::uuid`, in.Key, tenant).Scan(&out.ID, &out.FirstPaymentDate, &out.AdditionalInterest, &out.Note, &out.CreatedAt, &previousHash)
 		if e == nil {
 			if hash != previousHash {
 				return ErrIdempotencyConflict
@@ -45,7 +45,7 @@ func (r *Repo) Extend(ctx context.Context, tenant string, in ExtensionInput) (ou
 			return e
 		}
 		var status string
-		e = tx.QueryRow(ctx, `SELECT status FROM loans WHERE id=$1::uuid FOR UPDATE`, in.LoanID).Scan(&status)
+		e = tx.QueryRow(ctx, `SELECT status FROM loans WHERE id=$1::uuid AND tenant_id=$2::uuid FOR UPDATE`, in.LoanID, tenant).Scan(&status)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -58,7 +58,7 @@ func (r *Repo) Extend(ctx context.Context, tenant string, in ExtensionInput) (ou
 		var first time.Time
 		var lastID string
 		var snapshot []byte
-		e = tx.QueryRow(ctx, `SELECT min(due_date), (array_agg(id::text ORDER BY due_date DESC,installment_no DESC))[1],jsonb_agg(to_jsonb(s) ORDER BY due_date,installment_no) FROM loan_schedule s WHERE loan_id=$1::uuid AND (principal_due>principal_paid OR interest_due>interest_paid OR late_fee_accrued>late_fee_paid)`, in.LoanID).Scan(&first, &lastID, &snapshot)
+		e = tx.QueryRow(ctx, `SELECT min(due_date), (array_agg(id::text ORDER BY due_date DESC,installment_no DESC))[1],jsonb_agg(to_jsonb(s) ORDER BY due_date,installment_no) FROM loan_schedule s WHERE loan_id=$1::uuid AND tenant_id=$2::uuid AND (principal_due>principal_paid OR interest_due>interest_paid OR late_fee_accrued>late_fee_paid)`, in.LoanID, tenant).Scan(&first, &lastID, &snapshot)
 		if e != nil {
 			return e
 		}
@@ -66,10 +66,10 @@ func (r *Repo) Extend(ctx context.Context, tenant string, in ExtensionInput) (ou
 			return ErrExtensionDate
 		}
 		days := int(date.Sub(first).Hours() / 24)
-		if _, e = tx.Exec(ctx, `UPDATE loan_schedule SET due_date=due_date+$2::int WHERE loan_id=$1::uuid AND (principal_due>principal_paid OR interest_due>interest_paid OR late_fee_accrued>late_fee_paid)`, in.LoanID, days); e != nil {
+		if _, e = tx.Exec(ctx, `UPDATE loan_schedule SET due_date=due_date+$2::int WHERE loan_id=$1::uuid AND tenant_id=$3::uuid AND (principal_due>principal_paid OR interest_due>interest_paid OR late_fee_accrued>late_fee_paid)`, in.LoanID, days, tenant); e != nil {
 			return e
 		}
-		if _, e = tx.Exec(ctx, `UPDATE loan_schedule SET interest_due=interest_due+$2::numeric WHERE id=$1::uuid`, lastID, in.AdditionalInterest.String()); e != nil {
+		if _, e = tx.Exec(ctx, `UPDATE loan_schedule SET interest_due=interest_due+$2::numeric WHERE id=$1::uuid AND tenant_id=$3::uuid`, lastID, in.AdditionalInterest.String(), tenant); e != nil {
 			return e
 		}
 		id, e := r.ids.New()
@@ -95,13 +95,13 @@ func (r *Repo) Extensions(ctx context.Context, tenant, loanID string, limit, off
 	out = []Extension{}
 	err = r.tx.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		var exists bool
-		if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM loans WHERE id=$1::uuid)`, loanID).Scan(&exists); e != nil {
+		if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM loans WHERE id=$1::uuid AND tenant_id=$2::uuid)`, loanID, tenant).Scan(&exists); e != nil {
 			return e
 		}
 		if !exists {
 			return ErrNotFound
 		}
-		rows, e := tx.Query(ctx, `SELECT id::text,first_payment_date::text,additional_interest::text,note,created_at FROM loan_extensions WHERE loan_id=$1::uuid ORDER BY id DESC LIMIT $2 OFFSET $3`, loanID, limit+1, offset)
+		rows, e := tx.Query(ctx, `SELECT id::text,first_payment_date::text,additional_interest::text,note,created_at FROM loan_extensions WHERE loan_id=$1::uuid AND tenant_id=$2::uuid ORDER BY id DESC LIMIT $3 OFFSET $4`, loanID, tenant, limit+1, offset)
 		if e != nil {
 			return e
 		}
