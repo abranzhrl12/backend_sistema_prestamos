@@ -67,6 +67,8 @@ type TokenResponse struct {
 type MeResponse struct {
 	UserID             string   `json:"user_id"`
 	TenantID           string   `json:"tenant_id"`
+	Email              string   `json:"email,omitempty"`
+	FullName           string   `json:"full_name,omitempty"`
 	Roles              []string `json:"roles"`
 	MustChangePassword bool     `json:"must_change_password"`
 }
@@ -162,7 +164,16 @@ func (h *Handler) Logout(c fiber.Ctx) error {
 // @Router   /auth/me [get]
 func (h *Handler) Me(c fiber.Ctx) error {
 	cl := httpauth.Claims(c)
-	return c.JSON(MeResponse{UserID: cl.UserID(), TenantID: cl.TenantID, Roles: cl.Roles, MustChangePassword: c.Locals("auth.must_change_password") == true})
+	email, _ := c.Locals("auth.email").(string)
+	fullName, _ := c.Locals("auth.full_name").(string)
+	return c.JSON(MeResponse{
+		UserID:             cl.UserID(),
+		TenantID:           cl.TenantID,
+		Email:              email,
+		FullName:           fullName,
+		Roles:              cl.Roles,
+		MustChangePassword: c.Locals("auth.must_change_password") == true,
+	})
 }
 
 func (h *Handler) respond(c fiber.Ctx, p *authkit.TokenPair, cookie bool) error {

@@ -30,7 +30,7 @@ func (s *Store) ResolveTenant(ctx context.Context, slug string) (id string, err 
 	return id, storeErr("ResolveTenant", err)
 }
 
-const accountCols = `id::text, tenant_id::text, roles, password_hash, active, session_version, must_change_password`
+const accountCols = `id::text, tenant_id::text, email, full_name, roles, password_hash, active, session_version, must_change_password`
 
 // liveAccount exige usuario y empresa sin eliminar (y empresa activa). Login y refresh dependen de esto.
 const liveAccount = ` AND users.deleted_at IS NULL AND EXISTS (SELECT 1 FROM tenants t
@@ -38,7 +38,7 @@ const liveAccount = ` AND users.deleted_at IS NULL AND EXISTS (SELECT 1 FROM ten
 
 func scanAccount(row pgx.Row) (*authkit.Account, error) {
 	a := &authkit.Account{}
-	if err := row.Scan(&a.UserID, &a.TenantID, &a.Roles, &a.PasswordHash, &a.Active, &a.SessionVersion, &a.MustChangePassword); err != nil {
+	if err := row.Scan(&a.UserID, &a.TenantID, &a.Email, &a.FullName, &a.Roles, &a.PasswordHash, &a.Active, &a.SessionVersion, &a.MustChangePassword); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, authkit.ErrNotFound
 		}

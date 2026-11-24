@@ -23,6 +23,8 @@ var (
 type Account struct {
 	UserID             string
 	TenantID           string
+	Email              string
+	FullName           string
 	Roles              []string
 	PasswordHash       string
 	Active             bool

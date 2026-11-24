@@ -98,6 +98,8 @@ func next(c fiber.Ctx, claims *authkit.Claims, checkers []SessionChecker) error 
 			return tokenInvalid()
 		}
 		claims.Roles = account.Roles
+		c.Locals("auth.email", account.Email)
+		c.Locals("auth.full_name", account.FullName)
 		c.Locals("auth.must_change_password", account.MustChangePassword)
 		if account.MustChangePassword && c.Path() != "/api/v1/auth/me" && c.Path() != "/api/v1/auth/logout" && c.Path() != "/api/v1/auth/change-password" {
 			return httpx.New(fiber.StatusForbidden, "PASSWORD_CHANGE_REQUIRED", "Debes cambiar tu contraseña")
