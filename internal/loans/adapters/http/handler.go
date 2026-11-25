@@ -25,6 +25,7 @@ func (h *Handler) Register(g fiber.Router, authn fiber.Handler) {
 	g.Get("/", authn, h.List)
 	g.Get("/:id/schedule", authn, h.Schedule)
 	g.Post("/:id/disburse", authn, write, h.Disburse)
+	g.Post("/:id/cancel", authn, write, h.Cancel)
 }
 
 type request struct {
@@ -241,6 +242,27 @@ func (h *Handler) Disburse(c fiber.Ctx) error {
 		return httpx.NotFound("El préstamo no existe")
 	}
 	l, e := h.repo.Disburse(c.Context(), actor(c), id)
+	if e != nil {
+		return mapErr(e)
+	}
+	return c.JSON(response(l))
+}
+
+// Cancel godoc
+// @Summary Anular un préstamo sin pagos registrados
+// @Tags prestamos
+// @Security BearerAuth
+// @Produce json
+// @Param id path string true "ID del préstamo"
+// @Success 200 {object} loanResponse
+// @Failure 409 {object} httpx.ErrorResponse
+// @Router /loans/{id}/cancel [post]
+func (h *Handler) Cancel(c fiber.Ctx) error {
+	id := c.Params("id")
+	if _, e := uuid.Parse(id); e != nil {
+		return httpx.NotFound("El préstamo no existe")
+	}
+	l, e := h.repo.Cancel(c.Context(), actor(c), id)
 	if e != nil {
 		return mapErr(e)
 	}

@@ -54,6 +54,52 @@ func (r *Repo) Disburse(ctx context.Context, a app.Actor, id string) (l app.Loan
 	})
 	return
 }
+func (r *Repo) Cancel(ctx context.Context, a app.Actor, id string) (l app.Loan, err error) {
+	err = r.tx.InTenant(ctx, a.TenantID, func(tx pgx.Tx) error {
+		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text,0))`, a.TenantID); e != nil {
+			return e
+		}
+		var e error
+		l, e = scan(tx.QueryRow(ctx, `SELECT `+loanCols+` FROM loans WHERE id=$1::uuid AND tenant_id=$2::uuid FOR UPDATE`, id, a.TenantID))
+		if errors.Is(e, pgx.ErrNoRows) {
+			return app.ErrNotFound
+		}
+		if e != nil {
+			return e
+		}
+		if l.Status != "pending" && l.Status != "active" {
+			return app.ErrInvalidStatus
+		}
+		var hasPayments bool
+		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM payments WHERE loan_id=$1::uuid AND tenant_id=$2::uuid)`, id, a.TenantID).Scan(&hasPayments); e != nil {
+			return e
+		}
+		if hasPayments {
+			return app.ErrInvalidStatus
+		}
+		wasActive := l.Status == "active"
+		if _, e = tx.Exec(ctx, `UPDATE loans SET status='cancelled',updated_at=now() WHERE id=$1::uuid AND tenant_id=$2::uuid`, id, a.TenantID); e != nil {
+			return e
+		}
+		if wasActive {
+			mid, e := r.ids.New()
+			if e != nil {
+				return e
+			}
+			if _, e = tx.Exec(ctx, `INSERT INTO capital_movements(id,tenant_id,type,amount,note,loan_id,created_by) VALUES($1::uuid,$2::uuid,'adjustment_in',$3::numeric,'Reverso por anulación de préstamo',$4::uuid,$5::uuid)`, mid, a.TenantID, l.Principal, id, a.UserID); e != nil {
+				return e
+			}
+		}
+		aid, e := r.ids.New()
+		if e != nil {
+			return e
+		}
+		_, e = tx.Exec(ctx, `INSERT INTO audit_log(id,tenant_id,user_id,action,entity,entity_id) VALUES($1::uuid,$2::uuid,$3::uuid,'loan.cancel','loan',$4::uuid)`, aid, a.TenantID, a.UserID, id)
+		l.Status = "cancelled"
+		return e
+	})
+	return
+}
 func (r *Repo) List(ctx context.Context, tenant string, limit, offset int, includeTotal bool) (out []app.Loan, more bool, total *int, err error) {
 	out = []app.Loan{}
 	err = r.tx.InTenant(ctx, tenant, func(tx pgx.Tx) error {

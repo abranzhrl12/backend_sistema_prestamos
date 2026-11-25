@@ -14,6 +14,7 @@ type Actor struct{ TenantID, UserID string }
 type Store interface {
 	Create(context.Context, Actor, Loan, []schedule.Installment) (Loan, error)
 	Disburse(context.Context, Actor, string) (Loan, error)
+	Cancel(context.Context, Actor, string) (Loan, error)
 	List(context.Context, string, int, int, bool) ([]Loan, bool, *int, error)
 	Schedule(context.Context, string, string) ([]ScheduleRow, error)
 }
