@@ -64,12 +64,21 @@ type StatusRequest struct {
 	Status string `json:"status" enums:"active,inactive,blocked"`
 }
 
+type ReputationResponse struct {
+	Rating       string `json:"rating"`
+	ActiveLoans  int    `json:"active_loans"`
+	PaidLoans    int    `json:"paid_loans"`
+	OverdueCount int    `json:"overdue_count"`
+	OverdueTotal string `json:"overdue_total"`
+}
+
 type CustomerResponse struct {
 	CustomerRequest
-	ID        string    `json:"id"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID         string             `json:"id"`
+	Status     string             `json:"status"`
+	Reputation ReputationResponse `json:"reputation"`
+	CreatedAt  time.Time          `json:"created_at"`
+	UpdatedAt  time.Time          `json:"updated_at"`
 }
 
 // CustomerPageResponse documents the standard paged customer response.
@@ -209,11 +218,27 @@ func (r *CustomerRequest) toDomain() domain.Customer {
 }
 
 func toResponse(c *domain.Customer) CustomerResponse {
+	rating := c.Reputation.Rating
+	if rating == "" {
+		rating = "new"
+	}
+	overdueTotal := c.Reputation.OverdueTotal
+	if overdueTotal == "" {
+		overdueTotal = "0"
+	}
 	return CustomerResponse{
 		CustomerRequest: CustomerRequest{FullName: c.FullName, DocumentID: c.DocumentID, Phone: c.Phone,
 			Phone2: c.Phone2, WhatsApp: c.WhatsApp, Email: c.Email, Occupation: c.Occupation,
 			Address: c.Address, AddressRef: c.AddressRef, Notes: c.Notes, CollectorID: c.CollectorID},
-		ID: c.ID, Status: string(c.Status), CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+		ID: c.ID, Status: string(c.Status),
+		Reputation: ReputationResponse{
+			Rating:       rating,
+			ActiveLoans:  c.Reputation.ActiveLoans,
+			PaidLoans:    c.Reputation.PaidLoans,
+			OverdueCount: c.Reputation.OverdueCount,
+			OverdueTotal: overdueTotal,
+		},
+		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 }
 

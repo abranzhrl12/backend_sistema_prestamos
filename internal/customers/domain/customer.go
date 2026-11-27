@@ -42,6 +42,14 @@ func NewValidationError(field, msg string) *ValidationError {
 	return &ValidationError{Issues: []Issue{{field, msg}}}
 }
 
+type Reputation struct {
+	Rating       string // new | good | regular | risk
+	ActiveLoans  int
+	PaidLoans    int
+	OverdueCount int
+	OverdueTotal string
+}
+
 type Customer struct {
 	ID          string
 	TenantID    string
@@ -57,6 +65,7 @@ type Customer struct {
 	Notes       string
 	Status      Status
 	CollectorID *string
+	Reputation  Reputation
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }

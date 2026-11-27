@@ -123,6 +123,9 @@ func (r *Repo) List(ctx context.Context, tenant string, limit, offset int, inclu
 			out = out[:limit]
 		}
 		rows.Close()
+		if e = attachLoanProgress(ctx, tx, tenant, out); e != nil {
+			return e
+		}
 		if includeTotal {
 			var n int
 			if e = tx.QueryRow(ctx, `SELECT count(*) FROM loans WHERE tenant_id=$1::uuid`, tenant).Scan(&n); e != nil {
@@ -159,4 +162,50 @@ func (r *Repo) Schedule(ctx context.Context, tenant, id string) (out []app.Sched
 		return rows.Err()
 	})
 	return
+}
+
+func attachLoanProgress(ctx context.Context, tx pgx.Tx, tenant string, items []app.Loan) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT loan_id::text,
+			coalesce(sum(principal_due + interest_due + late_fee_accrued), 0)::text,
+			coalesce(sum((principal_due - principal_paid) + (interest_due - interest_paid) + (late_fee_accrued - late_fee_paid)), 0)::text,
+			count(*) FILTER (WHERE principal_paid >= principal_due AND interest_paid >= interest_due AND late_fee_paid >= late_fee_accrued)::int
+		FROM loan_schedule
+		WHERE tenant_id = $1::uuid AND loan_id = ANY($2::uuid[])
+		GROUP BY loan_id`, tenant, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type prog struct {
+		totalDue, balance string
+		paidCount         int
+	}
+	byID := make(map[string]prog, len(items))
+	for rows.Next() {
+		var lid string
+		var p prog
+		if err := rows.Scan(&lid, &p.totalDue, &p.balance, &p.paidCount); err != nil {
+			return err
+		}
+		byID[lid] = p
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		if p, ok := byID[items[i].ID]; ok {
+			items[i].TotalDue = p.totalDue
+			items[i].Balance = p.balance
+			items[i].PaidInstallments = p.paidCount
+		}
+	}
+	return nil
 }

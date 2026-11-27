@@ -7,8 +7,8 @@ import (
 
 type Loan struct {
 	ID, CustomerID, CustomerName, ProductID, Principal, Rate, AnnualRate, RatePeriod, InterestType, Frequency, Status, DisbursementDate string
-	InterestValue, TermUnit                                                                                                             string
-	TermCount, TermValue                                                                                                                int
+	InterestValue, TermUnit, TotalDue, Balance                                                                                          string
+	TermCount, TermValue, PaidInstallments                                                                                              int
 }
 type Actor struct{ TenantID, UserID string }
 type Store interface {

@@ -90,7 +90,15 @@ func (r *Repo) Get(ctx context.Context, tenantID, id string) (c *domain.Customer
 	err = r.tx.InTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		var e error
 		c, e = scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM customers WHERE id=$1::uuid AND tenant_id=$2::uuid AND `+live, id, tenantID))
-		return e
+		if e != nil {
+			return e
+		}
+		items := []domain.Customer{*c}
+		if e = attachReputation(ctx, tx, tenantID, items); e != nil {
+			return e
+		}
+		c.Reputation = items[0].Reputation
+		return nil
 	})
 	return c, opErr("Get", mapErr(err))
 }
@@ -120,6 +128,9 @@ func (r *Repo) List(ctx context.Context, tenantID string, f domain.ListFilter) (
 		if res.HasMore = len(res.Items) > f.Limit; res.HasMore {
 			res.Items = res.Items[:f.Limit]
 		}
+		if e := attachReputation(ctx, tx, tenantID, res.Items); e != nil {
+			return e
+		}
 		if !f.WithTotal {
 			return nil
 		}
@@ -128,6 +139,98 @@ func (r *Repo) List(ctx context.Context, tenantID string, f domain.ListFilter) (
 		return e
 	})
 	return res, opErr("List", err)
+}
+
+// attachReputation calcula el historial de pago de un lote de clientes en una sola consulta.
+func attachReputation(ctx context.Context, tx pgx.Tx, tenantID string, items []domain.Customer) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+		items[i].Reputation = domain.Reputation{Rating: "new", OverdueTotal: "0"}
+	}
+	rows, err := tx.Query(ctx, `
+		WITH today_ctx AS (
+			SELECT (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings WHERE tenant_id=$1::uuid),'America/Lima'))::date AS d
+		),
+		loan_stats AS (
+			SELECT l.customer_id::text AS cid,
+				count(*) FILTER (WHERE l.status = 'active')::int AS active_loans,
+				count(*) FILTER (WHERE l.status = 'paid')::int AS paid_loans
+			FROM loans l
+			WHERE l.tenant_id = $1::uuid AND l.customer_id = ANY($2::uuid[])
+			GROUP BY l.customer_id
+		),
+		overdue_stats AS (
+			SELECT l.customer_id::text AS cid,
+				count(*)::int AS overdue_count,
+				coalesce(sum((s.principal_due - s.principal_paid) + (s.interest_due - s.interest_paid) + (s.late_fee_accrued - s.late_fee_paid)), 0)::text AS overdue_total
+			FROM loan_schedule s
+			JOIN loans l ON l.id = s.loan_id AND l.tenant_id = $1::uuid
+			CROSS JOIN today_ctx t
+			WHERE s.tenant_id = $1::uuid
+				AND l.customer_id = ANY($2::uuid[])
+				AND l.status = 'active'
+				AND s.due_date < t.d
+				AND (s.principal_due > s.principal_paid OR s.interest_due > s.interest_paid OR s.late_fee_accrued > s.late_fee_paid)
+			GROUP BY l.customer_id
+		),
+		ext_stats AS (
+			SELECT l.customer_id::text AS cid, count(*)::int AS ext_count
+			FROM loan_extensions e
+			JOIN loans l ON l.id = e.loan_id AND l.tenant_id = $1::uuid
+			WHERE e.tenant_id = $1::uuid AND l.customer_id = ANY($2::uuid[])
+			GROUP BY l.customer_id
+		)
+		SELECT c.id::text,
+			coalesce(ls.active_loans, 0),
+			coalesce(ls.paid_loans, 0),
+			coalesce(os.overdue_count, 0),
+			coalesce(os.overdue_total, '0'),
+			coalesce(es.ext_count, 0)
+		FROM unnest($2::uuid[]) AS c(id)
+		LEFT JOIN loan_stats ls ON ls.cid = c.id::text
+		LEFT JOIN overdue_stats os ON os.cid = c.id::text
+		LEFT JOIN ext_stats es ON es.cid = c.id::text`, tenantID, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byID := make(map[string]domain.Reputation, len(items))
+	for rows.Next() {
+		var cid, overdueTotal string
+		var activeLoans, paidLoans, overdueCount, extCount int
+		if err := rows.Scan(&cid, &activeLoans, &paidLoans, &overdueCount, &overdueTotal, &extCount); err != nil {
+			return err
+		}
+		rating := "good"
+		switch {
+		case overdueCount > 0:
+			rating = "risk"
+		case activeLoans == 0 && paidLoans == 0:
+			rating = "new"
+		case extCount > 0:
+			rating = "regular"
+		}
+		byID[cid] = domain.Reputation{
+			Rating:       rating,
+			ActiveLoans:  activeLoans,
+			PaidLoans:    paidLoans,
+			OverdueCount: overdueCount,
+			OverdueTotal: overdueTotal,
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		if rep, ok := byID[items[i].ID]; ok {
+			items[i].Reputation = rep
+		}
+	}
+	return nil
 }
 
 // total evita el COUNT cuando la página incompleta ya lo determina.

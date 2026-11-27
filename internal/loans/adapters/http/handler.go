@@ -133,6 +133,9 @@ type loanResponse struct {
 	InterestValue    string `json:"interest_value"`
 	TermValue        int    `json:"term_value"`
 	TermUnit         string `json:"term_unit"`
+	TotalDue         string `json:"total_due,omitempty"`
+	Balance          string `json:"balance,omitempty"`
+	PaidInstallments int    `json:"paid_installments"`
 }
 
 // LoanPageResponse documents the standard paged loan response.
@@ -142,7 +145,7 @@ type LoanPageResponse struct {
 }
 
 func response(l app.Loan) loanResponse {
-	return loanResponse{ID: l.ID, CustomerID: l.CustomerID, CustomerName: l.CustomerName, AnnualRate: l.AnnualRate, ProductID: l.ProductID, Principal: l.Principal, Rate: l.Rate, RatePeriod: l.RatePeriod, InterestType: l.InterestType, Frequency: l.Frequency, TermCount: l.TermCount, Status: l.Status, DisbursementDate: l.DisbursementDate, InterestValue: l.InterestValue, TermValue: l.TermValue, TermUnit: l.TermUnit}
+	return loanResponse{ID: l.ID, CustomerID: l.CustomerID, CustomerName: l.CustomerName, AnnualRate: l.AnnualRate, ProductID: l.ProductID, Principal: l.Principal, Rate: l.Rate, RatePeriod: l.RatePeriod, InterestType: l.InterestType, Frequency: l.Frequency, TermCount: l.TermCount, Status: l.Status, DisbursementDate: l.DisbursementDate, InterestValue: l.InterestValue, TermValue: l.TermValue, TermUnit: l.TermUnit, TotalDue: l.TotalDue, Balance: l.Balance, PaidInstallments: l.PaidInstallments}
 }
 
 type simulationRow struct {
