@@ -15,6 +15,8 @@ type Collection struct {
 	Interest     string `json:"interest_balance"`
 	LateFee      string `json:"late_fee_balance"`
 	Balance      string `json:"balance"`
+	TotalDue     string `json:"total_due"`
+	Paid         string `json:"paid"`
 	Status       string `json:"status"`
 }
 type CollectionQuery struct {
@@ -28,6 +30,8 @@ func (r *Repo) Collections(ctx context.Context, tenant string, q CollectionQuery
 		rows, e := tx.Query(ctx, `SELECT s.id::text,l.id::text,c.full_name,s.installment_no,s.due_date::text,
    (s.principal_due-s.principal_paid)::text,(s.interest_due-s.interest_paid)::text,(s.late_fee_accrued-s.late_fee_paid)::text,
    (s.principal_due-s.principal_paid+s.interest_due-s.interest_paid+s.late_fee_accrued-s.late_fee_paid)::text,
+   (s.principal_due+s.interest_due+s.late_fee_accrued)::text,
+   (s.principal_paid+s.interest_paid+s.late_fee_paid)::text,
    CASE WHEN s.due_date < (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings WHERE tenant_id=$5::uuid),'America/Lima'))::date THEN 'overdue'
     WHEN s.due_date = (now() AT TIME ZONE coalesce((SELECT timezone FROM tenant_settings WHERE tenant_id=$5::uuid),'America/Lima'))::date THEN 'today' ELSE 'upcoming' END
    FROM loan_schedule s JOIN loans l ON l.id=s.loan_id AND l.tenant_id=$5::uuid JOIN customers c ON c.id=l.customer_id AND c.tenant_id=$5::uuid
@@ -44,7 +48,7 @@ func (r *Repo) Collections(ctx context.Context, tenant string, q CollectionQuery
 		defer rows.Close()
 		for rows.Next() {
 			var row Collection
-			if e = rows.Scan(&row.ID, &row.LoanID, &row.CustomerName, &row.Number, &row.DueDate, &row.Principal, &row.Interest, &row.LateFee, &row.Balance, &row.Status); e != nil {
+			if e = rows.Scan(&row.ID, &row.LoanID, &row.CustomerName, &row.Number, &row.DueDate, &row.Principal, &row.Interest, &row.LateFee, &row.Balance, &row.TotalDue, &row.Paid, &row.Status); e != nil {
 				return e
 			}
 			out = append(out, row)
